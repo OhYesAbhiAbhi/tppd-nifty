@@ -104,5 +104,24 @@
   },
   "move_to_cost_days": [
     0
-  ]
+  ],
+  "tppd": {
+    "paper": false,
+    "holidays": [],
+    "s1": {
+      "enabled": true
+    },
+    "s2": {
+      "enabled": true
+    },
+    "adx": {
+      "enabled": true
+    },
+    "sx": {
+      "enabled": true
+    },
+    "str": {
+      "enabled": false
+    }
+  }
 }

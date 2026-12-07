@@ -7,6 +7,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.10", "3.12"]
     steps:
@@ -20,7 +21,9 @@ jobs:
         working-directory: server
         run: |
           if ls test_*.py >/dev/null 2>&1; then
-            pip install -r requirements.txt && python -m unittest discover -v
+            # the server's pinned freeze includes packages newer than some runners' Python; tests need none of them
+            pip install -r requirements.txt || pip install kiteconnect requests
+            python -m unittest discover -v
           else
             echo "no tests yet"
           fi

@@ -6,6 +6,9 @@ venv `venv/`). The same server runs the BTC bot (`~/btc_bot`, repo `tppd-btc`) �
 services or crontab lines.
 
 ## Layout
+- `server/tppd.py` — **the weekly book (Dec 2026 plan), the only bot that opens new trades**: S1 OI-bias overnight spread,
+  S2 Monday straddle, Tuesday ADX trend sell, Sensex Thursday straddle, weekly strangle (off). Cron line tagged `# tppd`;
+  installed by `deploy/install_tppd.sh` after `git pull`. Offline tests: `server/test_tppd.py`.
 - `server/` — the server's `~/algo` code, file for file. `straddle_live.py` = Mon/Tue Nifty straddle bot (cron 09:10),
   `extras.py` = Wed/Thu/Fri strategies and overnight flies (cron lines tagged `# extras`), `bias.py` / `oi_bias_log.py` =
   OI-bias trades and logger, `pnl_web.py` + `pnl_sync.py` = P&L calendar (`pnl-web`), phone page = `algo-web`.
