@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """OI-change shadow for S1 — PAPER ONLY. This script never places, modifies or cancels an order.
 
-It tracks three versions of the S1 overnight call/put spread side by side, so they can be compared with the live S1
+It tracks four versions of the S1 overnight call/put spread side by side, so they can be compared with the live S1
 trades of tppd.py (study: claude/oi-level-vs-change-check.md):
 
   level   the live S1 rule: 15:00 call share of OI (CE ATM..ATM+250 vs PE ATM-250..ATM) >= 0.60 -> CE, <= 0.40 -> PE
-  change  the same strikes, but the OI ADDED today (15:00 vs the 09:15 minute):
-          calls' share of the change >= 0.60 -> CE, <= 0.40 -> PE
-  agree   trade only when both agree: level >= 0.55 and change >= 0.60 -> CE; level <= 0.45 and change <= 0.40 -> PE
+  change     the same strikes, but the OI ADDED today (15:00 vs the 09:15 minute):
+             change = dCE / (|dCE| + |dPE|)  (the measure in the study) >= 0.60 -> CE, <= 0.40 -> PE
+  change150  the same change rule on the narrower range CE ATM..ATM+150 / PE ATM-150..ATM
+  agree      trade only when both agree: level >= 0.55 and change >= 0.60 -> CE; level <= 0.45 and change <= 0.40 -> PE
 
 Everything else copies S1: Nifty, nearest expiry after today, short ATM +/- 100 (OTM2), wing ATM +/- 1000, 1 lot,
 entries Mon/Tue/Wed/Fri at 15:00, one open position per version, 09:20 next-morning index check (close if Nifty is
@@ -29,9 +30,9 @@ from datetime import datetime, timedelta
 import tppd as T
 
 NAME = "oishadow"
-VARIANTS = ("level", "change", "agree")
+VARIANTS = ("level", "change", "change150", "agree")
 DEF = {"weekdays": [0, 1, 2, 4], "entry": "15:00", "entry_window_min": 10, "check": "09:20", "expiry_exit": "15:20",
-       "thr": 0.60, "chg_thr": 0.60, "agree_level": 0.55, "oi_range": 250, "otm_pts": 100, "wing_pts": 1000,
+       "thr": 0.60, "chg_thr": 0.60, "agree_level": 0.55, "oi_range": 250, "oi_range_narrow": 150, "otm_pts": 100, "wing_pts": 1000,
        "tol_pct": 0.30}
 STATE = "oi_shadow_state.json"
 JOURNAL = "oi_shadow_journal.csv"
@@ -63,17 +64,18 @@ def change_share(ce_now, ce_open, pe_now, pe_open):
 
 
 def _share(dc, dp):
-    # map the two changes onto 0..1: 1 = only call writing (bearish), 0 = only put writing (bullish), 0.5 = balanced.
-    # call unwinding (dc < 0) counts as bullish, put unwinding (dp < 0) as bearish.
-    bear = max(dc, 0) + max(-dp, 0)
-    bull = max(dp, 0) + max(-dc, 0)
-    return None if bear + bull <= 0 else bear / (bear + bull)
+    """dCE / (|dCE| + |dPE|), as in the 20 Dec study. 1 = only calls added (bearish), 0.5 = equal adds,
+    <= 0 when call OI fell. (An earlier version counted unwinding as the opposite side; that measure showed no signal.)"""
+    den = abs(dc) + abs(dp)
+    return None if den <= 0 else dc / den
 
 
-def decide(level, chg, s):
+def decide(level, chg, s, chg150=None):
     """Which side each version would sell: 'CE', 'PE' or None."""
     thr, cthr, al = float(s["thr"]), float(s["chg_thr"]), float(s["agree_level"])
-    out = {"level": None, "change": None, "agree": None}
+    out = {"level": None, "change": None, "change150": None, "agree": None}
+    if chg150 is not None:
+        out["change150"] = "CE" if chg150 >= cthr else ("PE" if chg150 <= 1 - cthr else None)
     if level is not None:
         out["level"] = "CE" if level >= thr else ("PE" if level <= 1 - thr else None)
     if chg is not None:
@@ -123,11 +125,15 @@ def snapshot(mkt, s, today):
     level = T.call_share(now_oi(ce), now_oi(pe))
     open_ce = [first_minute_oi(mkt.k, i.get("instrument_token"), today) for i in ce]
     open_pe = [first_minute_oi(mkt.k, i.get("instrument_token"), today) for i in pe]
-    chg = None
+    chg = chg150 = None
     if None not in open_ce + open_pe:
-        dc = sum(now_oi(ce)) - sum(open_ce); dp = sum(now_oi(pe)) - sum(open_pe)
-        chg = _share(dc, dp)
-    return level, chg, e, spot, atm
+        nc, npe = now_oi(ce), now_oi(pe)
+        chg = _share(sum(nc) - sum(open_ce), sum(npe) - sum(open_pe))
+        nr = float(s["oi_range_narrow"])
+        ic = [j for j, i in enumerate(ce) if float(i["strike"]) <= atm + nr]
+        ip = [j for j, i in enumerate(pe) if float(i["strike"]) >= atm - nr]
+        chg150 = _share(sum(nc[j] - open_ce[j] for j in ic), sum(npe[j] - open_pe[j] for j in ip))
+    return level, chg, chg150, e, spot, atm
 
 
 def open_paper(mkt, s, typ, e, spot, atm, level, chg, variant, today):
@@ -213,10 +219,10 @@ def step(mkt, cfg, st, t):
         if str(today) in T.skip_dates():
             log("skip date (events.json) - no shadow entries")
         else:
-            level, chg, e, spot, atm = snapshot(mkt, s, today)
-            dec = decide(level, chg, s)
-            log(f"15:00 level {level if level is None else round(level, 3)} change "
-                f"{chg if chg is None else round(chg, 3)} (expiry {e}, Nifty {spot}) -> {dec}")
+            level, chg, chg150, e, spot, atm = snapshot(mkt, s, today)
+            dec = decide(level, chg, s, chg150)
+            r3 = lambda x: x if x is None else round(x, 3)
+            log(f"15:00 level {r3(level)} change {r3(chg)} change150 {r3(chg150)} (expiry {e}, Nifty {spot}) -> {dec}")
             for v in VARIANTS:
                 typ = dec[v]
                 if not typ:
@@ -224,7 +230,7 @@ def step(mkt, cfg, st, t):
                 if st.get(v) and st[v].get("status") == "open":
                     log(f"{v}: {typ} signal but a {st[v]['typ']} spread from {st[v]['date']} is still open - skip")
                     continue
-                pos = open_paper(mkt, s, typ, e, spot, atm, level, chg, v, today)
+                pos = open_paper(mkt, s, typ, e, spot, atm, level, chg150 if v == "change150" else chg, v, today)
                 if pos:
                     st[v] = pos
                     log(f"{v}: paper SELL {pos['legs']['short']['symbol']} @ {pos['legs']['short']['entry']} / "

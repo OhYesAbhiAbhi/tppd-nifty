@@ -49,6 +49,6 @@ rm -f "$TMP"
 crontab -l | grep "# oishadow" | sed 's/^/   /'
 
 COMMIT=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo "?")
-echo "- $(TZ=Asia/Kolkata date +%Y-%m-%d) installed oi_shadow.py ($COMMIT): PAPER S1 versions level/change/agree, no orders; backup $(basename "$BAK")" >> "$ALGO/decisions.md"
+echo "- $(TZ=Asia/Kolkata date +%Y-%m-%d) installed oi_shadow.py ($COMMIT): PAPER S1 versions level/change/change150/agree, no orders; backup $(basename "$BAK")" >> "$ALGO/decisions.md"
 echo
 echo "DONE. First paper entries: next Mon/Tue/Wed/Fri at 15:00. Undo: crontab $BAK/crontab.txt && rm $ALGO/oi_shadow.py"
