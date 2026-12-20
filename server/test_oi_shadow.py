@@ -67,15 +67,16 @@ class ShadowTest(unittest.TestCase):
 
     def test_decide(self):
         s = O.settings({})
-        self.assertEqual(O.decide(0.62, 0.80, s), {"level": "CE", "change": "CE", "agree": "CE"})
-        self.assertEqual(O.decide(0.50, 0.30, s), {"level": None, "change": "PE", "agree": None})
-        self.assertEqual(O.decide(0.42, 0.35, s), {"level": None, "change": "PE", "agree": "PE"})
-        self.assertEqual(O.decide(0.56, None, s), {"level": None, "change": None, "agree": None})
+        self.assertEqual(O.decide(0.62, 0.80, s, 0.70), {"level": "CE", "change": "CE", "change150": "CE", "agree": "CE"})
+        self.assertEqual(O.decide(0.50, 0.30, s, 0.50), {"level": None, "change": "PE", "change150": None, "agree": None})
+        self.assertEqual(O.decide(0.42, 0.35, s), {"level": None, "change": "PE", "change150": None, "agree": "PE"})
+        self.assertEqual(O.decide(0.56, None, s), {"level": None, "change": None, "change150": None, "agree": None})
 
     def test_change_share_signs(self):
         self.assertAlmostEqual(O.change_share([300], [100], [200], [100]), 200 / 300)   # both written, calls more
         self.assertEqual(O.change_share([100], [100], [100], [100]), None)            # nothing changed
-        self.assertEqual(O.change_share([50], [100], [100], [100]), 0.0)              # call unwinding only = bullish
+        self.assertEqual(O.change_share([50], [100], [150], [100]), -0.5)             # calls cut, puts added: bullish
+        self.assertEqual(O.change_share([100], [100], [50], [100]), 0.0)              # only puts cut: not bearish
 
     def test_entry_morning_exit_and_no_orders(self):
         tue = date(2026, 12, 15); e = date(2026, 12, 22)
@@ -88,7 +89,7 @@ class ShadowTest(unittest.TestCase):
         for v in O.VARIANTS:
             self.assertEqual(st[v]["typ"], "CE"); self.assertEqual(st[v]["legs"]["short"]["entry"], 120.0)
         O.step(self.mkt, self.cfg, st, clock(tue, 15, 5))                          # no second entry the same day
-        self.assertEqual(sum(1 for m in self.msgs if "paper CE spread" in m), 3)
+        self.assertEqual(sum(1 for m in self.msgs if "paper CE spread" in m), 4)
         wed = date(2026, 12, 16)
         self.k.spot = 26150.0                                                      # +0.54% against a short call
         self.k.px[f"NFO:N{e:%m%d}26100CE"] = 190.0; self.k.px[f"NFO:N{e:%m%d}27000CE"] = 8.0
@@ -98,8 +99,9 @@ class ShadowTest(unittest.TestCase):
         self.assertEqual(st["level"]["status"], "closed")
         self.assertEqual(st["level"]["legs"]["short"]["exit"], 190.0)
         self.assertLess(st["level"]["net"], 0)
-        rows = open(os.path.join(T.BASE, O.JOURNAL)).read().strip().splitlines()
-        self.assertEqual(len(rows), 4)                                             # header + 3 versions
+        with open(os.path.join(T.BASE, O.JOURNAL)) as f:
+            rows = f.read().strip().splitlines()
+        self.assertEqual(len(rows), 5)                                             # header + 4 versions
 
     def test_hold_then_expiry_settles_at_intrinsic(self):
         mon = date(2026, 12, 21); e = date(2026, 12, 22)
