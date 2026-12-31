@@ -67,7 +67,8 @@ DEFAULTS = {
     "s1": {"enabled": True, "weekdays": [0, 1, 2, 4], "entry": "15:00", "check": "09:20", "expiry_exit": "15:20",
            "thr": 0.60, "otm_pts": 100, "wing_pts": 1000, "oi_range": 250, "tol_pct": 0.30,
            "vix_low": 12.5, "lots_low": 1, "lots_high": 2, "second_lot_after": 10,
-           "kill_dd": 40000, "kill_losses": 4, "plan_year": 100000},
+           "kill_dd": 40000, "kill_losses": 4, "plan_year": 100000,
+           "reentry": True, "reentry_from": "09:45", "reentry_until": "13:00", "reentry_every_sec": 60},
     "s2": {"enabled": True, "entry": "11:30", "exit": "15:25", "stop_pct": 30, "wing_pts": 500, "lots": 1,
            "move_to_cost": True, "plan_year": 33000},
     "adx": {"enabled": True, "first_bar": "09:30", "last_bar": "13:45", "exit": "15:10", "adx_in": 25,
@@ -876,11 +877,14 @@ class S1:
 
     def __init__(self, ctx):
         self.c = ctx; self.s = settings(ctx.cfg, "s1"); self.tried_entry = False
+        self.re_next = None; self.re_told = False
 
     def step(self, t):
         st = state("s1")
         if st and st.get("status") == "open":
             self.morning(t, st); self.expiry(t, st)
+        elif self.reentry_due(t, st):
+            self.reentry(t, st)
         elif not self.tried_entry and t >= at(self.s["entry"]) and t < at(self.s["entry"]) + timedelta(minutes=10):
             self.tried_entry = True
             if st and st["date"] == str(self.c.today) and st.get("status") in ("closed", "failed", "opening"):
@@ -898,6 +902,7 @@ class S1:
             telegram(self.c.cfg, "s1", f"⚠️ 09:20 check ran late at {t:%H:%M} (bot started late) - used Nifty {spot}")
         if ag > float(self.s["tol_pct"]):
             log("s1", f"09:20 check: Nifty {spot} is {ag:.2f}% against (> {self.s['tol_pct']}%) - closing")
+            st["morning_exit"] = str(self.c.today); save_state("s1", st)
             close_all(self.c.mkt, self.c.cfg, "s1", self.s, st, "morning")
             finish(self.c.cfg, "s1", st); self.kill_check()
         else:
@@ -932,6 +937,35 @@ class S1:
             b = book(); b["paused"]["s1"] = why; save_book(b); self.c.book = b
             telegram(self.c.cfg, "s1", f"⛔ kill switch: {why}. S1 paused - `tppd.py resume s1` to restart")
 
+    def reentry_due(self, t, st):
+        """After today's 09:20 exit: watch for the same-side signal to return, reentry_from..reentry_until, once."""
+        if not (st and self.s.get("reentry") and st.get("morning_exit") == str(self.c.today) and st.get("status") == "closed"):
+            return False
+        if st.get("reentry_done") or t < at(self.s["reentry_from"]) or t > at(self.s["reentry_until"]):
+            return False
+        return self.re_next is None or t >= self.re_next
+
+    def reentry(self, t, st):
+        self.re_next = t + timedelta(seconds=float(self.s["reentry_every_sec"]))
+        if not self.re_told:
+            self.re_told = True
+            log("s1", f"watching for re-entry ({st['typ']}, call share back {'>=' if st['typ'] == 'CE' else '<='} "
+                      f"{float(self.s['thr']) if st['typ'] == 'CE' else 1 - float(self.s['thr']):.2f}) until {self.s['reentry_until']}")
+        ok, why = self.c.allowed("s1")
+        if not ok:
+            st["reentry_done"] = f"blocked: {why}"; save_state("s1", st)
+            log("s1", f"no re-entry: {why}"); return
+        cs, e, spot, atm = self.signal()
+        if cs is None:
+            return
+        thr = float(self.s["thr"]); typ = st["typ"]
+        if not ((typ == "CE" and cs >= thr) or (typ == "PE" and cs <= 1 - thr)):
+            return
+        st["reentry_done"] = str(now()); save_state("s1", st)       # once a day, whatever happens next
+        log("s1", f"re-entry: call share {cs:.3f} back on the {typ} side at {t:%H:%M} (expiry {e})")
+        telegram(self.c.cfg, "s1", f"🔁 re-entry: call share back to {cs:.0%} at {t:%H:%M} - selling {typ} again")
+        self.open_spread(typ, cs, e, spot, atm, reentry=True)
+
     def signal(self):
         mkt = self.c.mkt
         exps = [e for e in mkt.expiries("NIFTY") if e > self.c.today]
@@ -958,6 +992,9 @@ class S1:
         log("s1", f"15:00 call share {cs:.3f} (expiry {e}) -> {typ or 'no bias, no trade'}")
         if not typ:
             return
+        self.open_spread(typ, cs, e, spot, atm)
+
+    def open_spread(self, typ, cs, e, spot, atm, reentry=False):
         mkt = self.c.mkt; sgn = 1 if typ == "CE" else -1
         short = mkt.option("NIFTY", e, atm + sgn * float(self.s["otm_pts"]), typ)
         wing = mkt.option("NIFTY", e, min(mkt.strikes("NIFTY", e), key=lambda k: abs(k - (atm + sgn * float(self.s["wing_pts"])))), typ)
@@ -979,7 +1016,8 @@ class S1:
         if not margin_gate(mkt, self.c.cfg, "s1", self.s, legs):
             return
         open_position(mkt, self.c.cfg, "s1", self.s, legs,
-                      dict(expiry=str(e), spot=spot, typ=typ, lots=lots, vix=vix, call_share=round(cs, 4), checked=False))
+                      dict(expiry=str(e), spot=spot, typ=typ, lots=lots, vix=vix, call_share=round(cs, 4), checked=False,
+                           reentry=reentry))
 
 
 def settle_expiry(ctx, name, s, st):

@@ -55,9 +55,11 @@ class ShadowTest(unittest.TestCase):
         T.telegram = lambda cfg, name, text: self.msgs.append(text)
         O.log = lambda msg: None
         self.k = NoOrderKite(); self.mkt = T.Market(self.k); self.cfg = {}
+        self.saved_now = T.now
+        T.now = lambda: datetime(2026, 12, 15, 15, 0, tzinfo=T.IST)    # fixed clock: the fake expiries must not be in the past
 
     def tearDown(self):
-        T.BASE, T.telegram, O.log = self.saved
+        T.BASE, T.telegram, O.log = self.saved; T.now = self.saved_now
 
     def set_oi(self, e, atm, ce_now, ce_open, pe_now, pe_open):
         for k in range(atm, atm + 300, 50):

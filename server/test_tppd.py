@@ -273,6 +273,60 @@ class S1Flow(Base):
         self.assertEqual(st["status"], "closed")
         self.assertEqual(k.orders_placed[2:], [("BUY", f"N{e:%m%d}26100CE"), ("SELL", f"N{e:%m%d}27000CE")])
 
+    def _exit_morning(self, enabled=True):
+        """Wed 15:00 CE entry, Thu 09:20 index exit; returns (kite, ctx, s1, expiry)."""
+        if not enabled:
+            with open(os.path.join(T.BASE, "config.json"), "w") as f:
+                json.dump({"api_key": "x", "tppd": {"s1": {"reentry": False}}}, f)
+        self.t = clock(15, 0, d=date(2026, 12, 9)); e = date(2026, 12, 15)
+        px = {"NSE:NIFTY 50": 26010.0, "NSE:INDIA VIX": 14.0}
+        oi = {f"NFO:N{e:%m%d}{k}CE": 900 for k in range(24000, 27050, 50)}
+        oi.update({f"NFO:N{e:%m%d}{k}PE": 300 for k in range(24000, 27050, 50)})
+        k = FakeKite(px, oi); ctx = self.ctx(k); T.S1(ctx).enter()
+        ctx.today = date(2026, 12, 10); s1 = T.S1(ctx)
+        self.t = clock(9, 20, 1, d=ctx.today); k.px["NSE:NIFTY 50"] = 26140.0; s1.step(self.t)
+        self.assertEqual(T.state("s1")["status"], "closed"); self.assertEqual(len(k.orders_placed), 4)
+        return k, ctx, s1, e
+
+    def test_reentry_when_signal_returns(self):
+        k, ctx, s1, e = self._exit_morning()
+        self.t = clock(9, 30, d=ctx.today); s1.step(self.t)
+        self.assertEqual(len(k.orders_placed), 4)                   # nothing before 09:45
+        self.t = clock(9, 45, 5, d=ctx.today); s1.step(self.t)
+        st = T.state("s1")
+        self.assertEqual(st["status"], "open"); self.assertTrue(st["reentry"]); self.assertEqual(st["date"], str(ctx.today))
+        self.assertEqual(k.orders_placed[4:], [("BUY", f"N{e:%m%d}27000CE"), ("SELL", f"N{e:%m%d}26250CE")])  # new ATM 26150 (fake chain tops out at 27000)
+        self.t = clock(11, 0, d=ctx.today); s1.step(self.t)
+        self.t = clock(15, 0, 5, d=ctx.today); s1.step(self.t)
+        self.assertEqual(len(k.orders_placed), 6)                   # one position at a time: no 15:00 entry, no 2nd re-entry
+        self.assertFalse(T.state("s1")["checked"])                  # its own 09:20 check comes the next morning
+
+    def test_no_reentry_if_signal_not_back_or_after_cutoff(self):
+        k, ctx, s1, e = self._exit_morning()
+        for key in list(k.oi):
+            if key.endswith("PE"):
+                k.oi[key] = 900                                     # 50/50 -> no signal
+        for hm in [(9, 45), (10, 30), (12, 59)]:
+            self.t = clock(*hm, d=ctx.today); s1.re_next = None; s1.step(self.t)
+        self.assertEqual(len(k.orders_placed), 4)
+        for key in list(k.oi):
+            if key.endswith("PE"):
+                k.oi[key] = 100                                     # signal back, but too late
+        self.t = clock(13, 1, d=ctx.today); s1.re_next = None; s1.step(self.t)
+        self.assertEqual(len(k.orders_placed), 4)
+
+    def test_reentry_can_be_switched_off(self):
+        k, ctx, s1, e = self._exit_morning(enabled=False)
+        self.t = clock(10, 0, d=ctx.today); s1.step(self.t)
+        self.assertEqual(len(k.orders_placed), 4)
+
+    def test_no_reentry_on_opposite_side(self):
+        k, ctx, s1, e = self._exit_morning()
+        for key in list(k.oi):
+            k.oi[key] = 100 if key.endswith("CE") else 900          # now put-heavy: not the CE signal coming back
+        self.t = clock(10, 0, d=ctx.today); s1.step(self.t)
+        self.assertEqual(len(k.orders_placed), 4)
+
     def test_morning_hold_and_expiry_settlement(self):
         e = date(2026, 12, 8)
         st = {"status": "open", "date": "2026-12-04", "paper": True, "expiry": str(e), "spot": 26000, "typ": "PE",
